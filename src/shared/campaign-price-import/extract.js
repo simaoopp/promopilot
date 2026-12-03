@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { MANUAL_PASTE_PROFILE, readManualMarkdown } from "./manualPaste.js";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_SOURCE_ROWS = 5000;
@@ -86,7 +87,7 @@ function workbookSheets(workbook) {
   }).filter(sheet => sheet.rows.some(row => row.some(cell => cell.text)));
 }
 
-export function extractTable({ bytes, text, name = "Tabela colada", delimiter = "auto" }) {
+export function extractTable({ bytes, text, name = "Tabela colada", delimiter = "auto", profile }) {
   const data = bytes ? new Uint8Array(bytes) : null;
   if ((data?.length ?? new TextEncoder().encode(text || "").length) > MAX_FILE_BYTES) throw new Error("O limite por ficheiro é 10 MB.");
   const isText = !data || /\.(csv|tsv|txt)$/i.test(name);
@@ -98,7 +99,14 @@ export function extractTable({ bytes, text, name = "Tabela colada", delimiter = 
     if (!String(text || "").trim()) throw new Error("Adicione uma tabela para continuar.");
     // SheetJS parses HTML tables as data; no supplier markup enters the DOM.
     if (/^\s*(?:<!doctype|<html|<table|<div|<!--)/i.test(text) && /<table[\s>]/i.test(text)) {
+      if (!data && profile === MANUAL_PASTE_PROFILE && (text.match(/<table[\s>]/gi) || []).length !== 1) throw new Error("Cole uma única tabela Expert de 18 colunas.");
       return workbookSheets(XLSX.read(text, { type: "string", raw: true, cellNF: true, sheetRows: MAX_SOURCE_ROWS + 1 }));
+    }
+    if (!data && profile === MANUAL_PASTE_PROFILE) {
+      const markdown = readManualMarkdown(text);
+      if (markdown) return [{ name: "Tabela", rows: markdown }];
+      if (!text.includes("\t")) throw new Error("Cole a tabela Expert completa de 18 colunas, diretamente do Excel ou do email.");
+      return [{ name: "Tabela", rows: readDelimited(text, "\t") }];
     }
     const chosen = delimiter === "auto" ? detectDelimiter(text) : delimiter;
     return [{ name: "Tabela", rows: readDelimited(text, chosen) }];

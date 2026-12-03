@@ -7,6 +7,7 @@ import ImportDates from "./ImportDates";
 import ImportExclusions from "./ImportExclusions";
 import { MAX_IMPORT_ROWS, detectSimpleColumns, headerLabels, mappingMatches, projectRows, validateMapping } from "../../../shared/campaign-price-import/model";
 import { analyzeImportDates, campaignDateText, importRowDates } from "../../../shared/campaign-price-import/tableDates";
+import { analyzeManualPaste, MANUAL_PASTE_PROFILE } from "../../../shared/campaign-price-import/manualPaste";
 import "./CampaignPriceImport.css";
 
 const EMPTY_MAPPING = { version: 1, headerRow: 0, codeColumn: -1, priceColumn: -1, originalColumn: -1 };
@@ -27,6 +28,8 @@ export default function CampaignPriceImportDialog({ mode, store, items, initialS
   const [periodOverride, setPeriodOverride] = useState({});
   const existingCodes = useMemo(() => new Set(items.map(item => String(item.codigo ?? item.artigo ?? "").trim())), [items]);
   const mapping = mappings[sheetIndex] || EMPTY_MAPPING;
+  const manualPaste = mode === "manual" && !file;
+  const fixedMapping = source?.parser === MANUAL_PASTE_PROFILE;
   const tableAnalysis = useMemo(() => {
     const entries = [], errors = [];
     includedSheets.forEach(index => {
@@ -78,15 +81,19 @@ export default function CampaignPriceImportDialog({ mode, store, items, initialS
     const bytes = file ? await file.arrayBuffer() : null, inputText = html || text;
     const digest = await crypto.subtle.digest("SHA-256", bytes || new TextEncoder().encode(inputText));
     const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-    const result = await extractInWorker({ bytes, text: inputText, name: file?.name || "Tabela colada", delimiter }, work.current.signal);
+    let result = await extractInWorker({ bytes, text: inputText, name: file?.name || "Tabela colada", delimiter,
+      ...(manualPaste ? { profile: MANUAL_PASTE_PROFILE } : {}) }, work.current.signal);
     if (!alive.current) return;
     if (!result.length) throw new Error("Não foram encontradas tabelas com dados.");
-    const detected = result.map((sheet, index) => ({ ...detectSimpleColumns(sheet), index }));
+    const fixed = manualPaste ? analyzeManualPaste(result) : null;
+    if (fixed) result = [fixed.sheet];
+    const detected = fixed ? [{ index: 0, score: 100, mapping: fixed.mapping, candidates: { code: [0], promo: [5] } }]
+      : result.map((sheet, index) => ({ ...detectSimpleColumns(sheet), index }));
     const included = detected.filter(entry => entry.candidates?.code?.length && entry.candidates?.promo?.length).map(entry => entry.index);
     const first = [...detected].sort((a, b) => b.score - a.score)[0]?.index || 0;
     setSheets(result); setSheetIndex(first); setIncludedSheets(included.length ? included : [first]);
     setMappings(Object.fromEntries(detected.map(entry => [entry.index, entry.mapping || EMPTY_MAPPING])));
-    setSource({ name: (file?.name || "Tabela colada").slice(0, 240), sha256, parser: "campaign-pvp2-v1",
+    setSource({ name: (file?.name || "Tabela colada").slice(0, 240), sha256, parser: fixed ? MANUAL_PASTE_PROFILE : "campaign-pvp2-v1",
       priceBaseline: mode === "manual" ? "supplier-table" : "catalog" });
     preparedRequest.current = null; confirmation.current = null; sourceRows.current = new Map();
     setBatch(null); setEdits({}); setLocked(false); resetDateResolution(); setModelId(""); setModelName(""); setStep(2);
@@ -184,19 +191,19 @@ export default function CampaignPriceImportDialog({ mode, store, items, initialS
       {error && <p className="price-import-error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
       {step === 1 && <>
         <label className="price-import-upload">Escolher ficheiro<input autoFocus type="file" accept=".xlsx,.xls,.ods,.csv,.tsv,.txt" onChange={event => { setFile(event.target.files?.[0] || null); setError(""); }} /><span>XLSX, XLS, ODS ou CSV · até 10 MB · 2 000 artigos</span>{file && <span>Selecionado: {file.name}</span>}</label>
-        <label className="price-import-paste">Ou colar uma tabela<textarea value={text} disabled={Boolean(file)} placeholder="Cole a tabela do Excel, LibreOffice ou de um email." onPaste={event => { event.preventDefault(); setText(event.clipboardData.getData("text/plain")); const rich = event.clipboardData.getData("text/html"); setHtml(/<table/i.test(rich) ? rich : ""); }} onChange={event => { setText(event.target.value); setHtml(""); }} /></label>
+        <label className="price-import-paste">{mode === "manual" ? "Ou colar a tabela Expert (18 colunas)" : "Ou colar uma tabela"}<textarea value={text} disabled={Boolean(file)} placeholder={mode === "manual" ? "Cole a tabela completa, de Artigo a Informação, na ordem original." : "Cole a tabela do Excel, LibreOffice ou de um email."} onPaste={event => { event.preventDefault(); setText(event.clipboardData.getData("text/plain")); const rich = event.clipboardData.getData("text/html"); setHtml(/<table/i.test(rich) ? rich : ""); }} onChange={event => { setText(event.target.value); setHtml(""); }} /></label>
         {file && <button type="button" onClick={() => setFile(null)}>Remover ficheiro e usar colagem</button>}
-        <details><summary>Opções do texto colado / CSV</summary><label className="price-import-delimiter">Separador<select value={delimiter} onChange={event => setDelimiter(event.target.value)}><option value="auto">Detetar</option><option value={"\t"}>Tabulação</option><option value=";">Ponto e vírgula</option><option value=",">Vírgula</option><option value="|">Barra vertical</option></select></label></details>
+        {!manualPaste && <details><summary>Opções do texto colado / CSV</summary><label className="price-import-delimiter">Separador<select value={delimiter} onChange={event => setDelimiter(event.target.value)}><option value="auto">Detetar</option><option value={"\t"}>Tabulação</option><option value=";">Ponto e vírgula</option><option value=",">Vírgula</option><option value="|">Barra vertical</option></select></label></details>}
       </>}
       {step === 2 && <>
         {sheets.length > 1 && <div className="price-import-sheets"><strong>Folhas a importar</strong>{sheets.map((sheet, index) => <label key={index} className="price-import-sheet-option"><input type="checkbox" checked={includedSheets.includes(index)} onChange={event => { resetDateResolution(); setIncludedSheets(previous => event.target.checked ? [...previous, index].sort((a, b) => a - b) : previous.filter(value => value !== index)); preparedRequest.current = null; }} />{sheet.name}</label>)}</div>}
-        <ImportMapping mode={mode} sheets={sheets} sheetIndex={sheetIndex} mapping={mapping} onMapping={updateMapping} onSheet={index => { setSheetIndex(index); setModelId(""); }} />
-        <details className="price-import-models"><summary onClick={() => { if (!models.length) run(() => loadModels(0)); }}>Modelos de fornecedor (opcional)</summary>
+        <ImportMapping mode={mode} fixed={fixedMapping} sheets={sheets} sheetIndex={sheetIndex} mapping={mapping} onMapping={updateMapping} onSheet={index => { setSheetIndex(index); setModelId(""); }} />
+        {!fixedMapping && <details className="price-import-models"><summary onClick={() => { if (!models.length) run(() => loadModels(0)); }}>Modelos de fornecedor (opcional)</summary>
           <label>Usar modelo guardado<select value={modelId} onChange={event => chooseModel(event.target.value)}><option value="">Deteção automática</option>{models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</select></label>
           <div className="price-import-pagination"><button type="button" disabled={busy || modelOffset === 0} onClick={() => run(() => loadModels(Math.max(0, modelOffset - 100)))}>Modelos anteriores</button><span>{models.length} modelos nesta página</span><button type="button" disabled={busy || models.length < 100} onClick={() => run(() => loadModels(modelOffset + 100))}>Mais modelos</button></div>
           <label>Nome do modelo<input value={modelName} maxLength={120} onChange={event => setModelName(event.target.value)} /></label>
           <div className="price-import-model-actions"><button type="button" disabled={busy || !modelName.trim()} onClick={() => run(() => saveModel(false))}>Guardar novo modelo</button>{modelId && <><button type="button" disabled={busy || !modelName.trim()} onClick={() => run(() => saveModel(true))}>Atualizar modelo</button><button type="button" disabled={busy} onClick={() => run(async () => { await request("delete_model", { id: modelId }); if (alive.current) { setModelId(""); await loadModels(modelOffset); } })}>Eliminar modelo</button></>}</div>
-        </details>
+        </details>}
         {tableAnalysis.errors.map(message => <p key={message} className="price-import-warning">{message}</p>)}
       </>}
       {step > 1 && <ImportDates analysis={dateAnalysis} period={period} onChange={updatePeriod} allowNoDates={allowNoDates} disabled={busy || locked} />}
@@ -209,7 +216,7 @@ export default function CampaignPriceImportDialog({ mode, store, items, initialS
     <footer className="price-import-footer">
       <button type="button" disabled={busy} onClick={onClose}>Cancelar</button>
       {step === 2 && <button type="button" disabled={busy} onClick={() => setStep(1)}>Mudar tabela</button>}
-      {step === 3 && !locked && <button type="button" disabled={busy} onClick={() => { setStep(2); preparedRequest.current = null; setBatch(null); }}>Corrigir identificação</button>}
+      {step === 3 && !locked && <button type="button" disabled={busy} onClick={() => { setStep(2); preparedRequest.current = null; setBatch(null); }}>{fixedMapping ? "Rever tabela e datas" : "Corrigir identificação"}</button>}
       <button type="button" className="price-import-primary" disabled={busy || (step === 1 && !file && !text.trim()) || (step === 2 && (tableAnalysis.errors.length > 0 || !includedSheets.length)) || (step === 3 && ((!selected.length && !locked) || (!allowNoDates && !period.resolved)))} onClick={() => run(step === 1 ? readSource : step === 2 ? prepare : apply)}>{busy ? "A processar…" : step === 1 ? "Analisar tabela" : step === 2 ? "Rever artigos" : locked ? "Repetir confirmação e guardar" : `Confirmar e guardar ${selected.length} artigos`}</button>
     </footer>
   </dialog>;

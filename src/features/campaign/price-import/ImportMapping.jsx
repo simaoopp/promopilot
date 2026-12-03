@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { detectSimpleColumns, headerLabels } from "../../../shared/campaign-price-import/model";
+import { MANUAL_PASTE_COLUMNS } from "../../../shared/campaign-price-import/manualPaste";
 
 const FIELDS = [
   ["codeColumn", "Artigo", "Código do artigo", true],
@@ -13,24 +14,25 @@ const FIELDS = [
 ];
 const FIELD_KEYS = { codeColumn: "code", descriptionColumn: "description", eanColumn: "ean", originalColumn: "original", priceColumn: "promo", startColumn: "start", endColumn: "end", informationColumn: "information" };
 
-export default function ImportMapping({ mode = "manual", sheets, sheetIndex, onSheet, mapping, onMapping }) {
+export default function ImportMapping({ mode = "manual", sheets, sheetIndex, onSheet, mapping, onMapping, fixed = false }) {
   const [showManual, setShowManual] = useState(false);
   const sheet = sheets[sheetIndex];
-  const labels = headerLabels(sheet, mapping.headerRow);
-  const candidates = detectSimpleColumns(sheet, mapping.headerRow)?.candidates || {};
+  const labels = fixed ? MANUAL_PASTE_COLUMNS : headerLabels(sheet, mapping.headerRow);
+  const candidates = fixed ? {} : detectSimpleColumns(sheet, mapping.headerRow)?.candidates || {};
   const fieldsToResolve = FIELDS.filter(([key, , , required]) => (mapping[key] ?? -1) < 0 &&
     ((required && (key !== "originalColumn" || mode === "manual")) || candidates[FIELD_KEYS[key]]?.length > 1));
-  const fields = showManual ? FIELDS : fieldsToResolve;
+  const fields = fixed ? [] : showManual ? FIELDS : fieldsToResolve;
   return <>
     {sheets.length > 1 && <label>Rever folha<select value={sheetIndex} onChange={event => { setShowManual(false); onSheet(Number(event.target.value)); }}>{sheets.map((item, i) => <option key={i} value={i}>{item.name}</option>)}</select></label>}
     <h3>Tabela analisada</h3>
+    {fixed && <p className="price-import-note">Tabela Expert · 18 colunas. PVP2 Antes: 5.ª coluna · PVP2 Atual: 6.ª coluna. O PVP3 da 7.ª coluna não é usado nesta importação.</p>}
     <dl className="price-import-detection-summary">
       {FIELDS.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{mapping[key] >= 0
         ? `Identificado: ${labels[mapping[key]]}` : candidates[FIELD_KEYS[key]]?.length > 1 ? "Confirmar coluna" : "Não encontrado"}</dd></div>)}
     </dl>
     {fieldsToResolve.length > 0 && <p className="price-import-note">Confirme apenas os campos por identificar. Os preços nunca são procurados noutra coluna ou no catálogo.</p>}
-    <button type="button" onClick={() => setShowManual(value => !value)}>{showManual ? "Ocultar opções" : "Corrigir identificação"}</button>
-    {showManual && <label>Linha dos títulos<select value={mapping.headerRow} onChange={event => {
+    {!fixed && <button type="button" onClick={() => setShowManual(value => !value)}>{showManual ? "Ocultar opções" : "Corrigir identificação"}</button>}
+    {!fixed && showManual && <label>Linha dos títulos<select value={mapping.headerRow} onChange={event => {
       const headerRow = Number(event.target.value);
       onMapping(detectSimpleColumns(sheet, headerRow).mapping);
     }}><option value={-1}>Sem títulos (começa na linha 1)</option>{sheet.rows.map((row, i) => <option key={i} value={i}>{i + 1}. {row.slice(0, 4).map(cell => cell.text).join(" · ").slice(0, 90)}</option>)}</select></label>}

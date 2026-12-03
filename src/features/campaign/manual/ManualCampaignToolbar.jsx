@@ -96,12 +96,13 @@ export default function ManualCampaignToolbar({
       </div>
 
       <div className="input-group">
-        <span>Colar tabela recebida por email</span>
+        <span>Colar tabela Expert · 18 colunas</span>
         <textarea
           className="paste-box"
           value={textoColado}
           onChange={(e) => setTextoColado(e.target.value)}
-          placeholder="Cola aqui a tabela completa do email"
+          aria-label="Tabela Expert de 18 colunas"
+          placeholder="Cola a tabela completa do email ou Excel, de Artigo a Informação, na ordem original."
         />
       </div>
 

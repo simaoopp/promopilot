@@ -4,6 +4,8 @@ import { TextEncoder } from "util";
 import Dialog from "./CampaignPriceImportDialog";
 import { createImportApi } from "./importApi";
 import { extractInWorker } from "./extractInWorker";
+import { extractTable } from "../../../shared/campaign-price-import/extract";
+import { MANUAL_PASTE_PROFILE } from "../../../shared/campaign-price-import/manualPaste";
 
 jest.mock("./importApi", () => ({ createImportApi: jest.fn() }));
 jest.mock("./extractInWorker", () => ({ extractInWorker: jest.fn() }));
@@ -49,7 +51,15 @@ async function click(element) { expect(element).toBeTruthy(); await act(async ()
 const button = text => [...host.querySelectorAll("button")].find(element => element.textContent.includes(text));
 const select = label => [...host.querySelectorAll("label")].find(element => element.textContent.startsWith(label))?.querySelector("select");
 const input = label => host.querySelector(`input[aria-label="${label}"]`);
-async function source() { await change(host.querySelector("textarea"), "Tabela colada"); await click(button("Analisar tabela")); }
+// Arbitrary supplier layouts remain supported through FILE import. Manual
+// clipboard input has its own fixed-layout integration cases below.
+async function source() {
+  const file = new File(["xlsx-fixture"], "Fornecedor.xlsx");
+  file.arrayBuffer = jest.fn().mockResolvedValue(new Uint8Array([80, 75, 3, 4]).buffer);
+  const upload = host.querySelector('input[type="file"]');
+  await act(async () => { Object.defineProperty(upload, "files", { configurable: true, value: [file] }); upload.dispatchEvent(new Event("change", { bubbles: true })); });
+  await click(button("Analisar tabela"));
+}
 async function review() { await source(); await click(button("Rever artigos")); }
 
 test("known headers skip manual mapping checkboxes; final review remains mandatory", async () => {
@@ -165,4 +175,50 @@ test("manual dates survive changing the source table and new conflicts are revie
   await click(button("Analisar tabela"));
   expect(host.querySelector('.price-import-date-panel input[type="date"]').value).toBe("2026-12-01");
   expect(button("Confirmar as datas apresentadas")).toBeTruthy();
+});
+
+const fixedArticle = (code = "02.640.002.00109", info = "PROMO", before = "1\u00a0348,99", current = "1\u00a0172,99") =>
+  [code, "BOSCH - Máq. Secar Roupa Serie8 WRB247D0ES", "WRB247D0ES", "4242005528479", before, current, "1\u00a0399,99", "A", "0", "0", "0", "0", "0", "02/dez.", "-", "-", "SIM", info];
+async function pasteSource(rows, extra = {}) {
+  const text = rows.map(row => row.join("\t")).join("\n");
+  extractInWorker.mockImplementation(async input => extractTable(input));
+  await mount({ initialSource: { text }, ...extra });
+  await click(button("Analisar tabela"));
+}
+test("manual paste uses the fixed 18 columns without supplier models or remapping", async () => {
+  await pasteSource([fixedArticle()], { dates: { dataInicio: "2026-12-03", dataFim: "2026-12-18" } });
+  expect(host.textContent).toContain("Tabela Expert · 18 colunas");
+  expect(host.querySelector(".price-import-models")).toBeNull();expect(button("Corrigir identificação")).toBeUndefined();
+  expect(extractInWorker).toHaveBeenCalledWith(expect.objectContaining({ profile: MANUAL_PASTE_PROFILE, bytes: null }), expect.any(AbortSignal));
+  expect(rpc).not.toHaveBeenCalled();await click(button("Rever artigos"));
+  const payload = rpc.mock.calls.find(([action]) => action === "prepare")[1];
+  expect(payload.source.parser).toBe(MANUAL_PASTE_PROFILE);
+  expect(payload.rows[0]).toMatchObject({ code: "02.640.002.00109", originalCents: 134899, cents: 117299 });
+  expect(onApply).not.toHaveBeenCalled();await click(button("Confirmar e guardar"));
+  expect(onApply.mock.calls[0][0][0]).toMatchObject({ antes: 1348.99, atual: 1172.99, dataInicio: "03/12/2026", dataFim: "18/12/2026" });
+  expect(rpc.mock.calls.map(([action]) => action)).toEqual(["prepare", "confirm"]);
+});
+test("18 maintenance rows are recognized without issuing a prepare/confirm or catalogue write", async () => {
+  await pasteSource(Array.from({ length: 18 }, (_, i) => fixedArticle(`02.640.002.${String(109 + i).padStart(5, "0")}`, "REPOSIÇÃO PVPS", "1\u00a0172,99", "1\u00a0277,99")));
+  expect(host.textContent).toContain("18 linhas excluídas");await click(button("Copiar códigos excluídos"));
+  expect(navigator.clipboard.writeText.mock.calls[0][0].split("|")).toHaveLength(18);
+  await click(button("Rever artigos"));expect(button("Confirmar e guardar").disabled).toBe(true);
+  expect(rpc).not.toHaveBeenCalled();expect(onApply).not.toHaveBeenCalled();
+});
+test("a generic table pasted in manual mode is refused before any API call", async () => {
+  await pasteSource([headers, article("001")]);
+  expect(host.querySelector('[role="alert"]').textContent).toContain("esperadas 18 colunas");
+  expect(button("Rever artigos")).toBeUndefined();expect(rpc).not.toHaveBeenCalled();expect(onApply).not.toHaveBeenCalled();
+});
+test("the Excel mode keeps its universal clipboard mapping", async () => {
+  await pasteSource([headers, article("001")], { mode: "excel" });
+  expect(extractInWorker.mock.calls[0][0]).not.toHaveProperty("profile");
+  expect(host.querySelector(".price-import-models")).toBeTruthy();
+  await click(button("Rever artigos"));expect(rpc.mock.calls[0][1].rows[0].cents).toBe(29999);
+});
+test("changing from fixed paste to a supplier file restores universal mapping", async () => {
+  await pasteSource([fixedArticle()]);await click(button("Mudar tabela"));
+  extractInWorker.mockResolvedValue([sheet]);await source();
+  expect(host.querySelector(".price-import-models")).toBeTruthy();expect(button("Corrigir identificação")).toBeTruthy();
+  expect(extractInWorker.mock.calls.at(-1)[0]).not.toHaveProperty("profile");
 });
