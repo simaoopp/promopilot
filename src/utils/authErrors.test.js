@@ -10,3 +10,12 @@ test("upstream errors cannot impersonate a trusted error or leak their message i
  expect(classifyAuthError(error).message).not.toContain("private-password");logAuthIssue("session.test",error);
  expect(JSON.stringify(spy.mock.calls)).not.toMatch(/private-password|secret-token|refresh-token/);spy.mockRestore();
 });
+test("permission diagnostics include only safe phase and numeric timing metadata",()=>{
+ const spy=jest.spyOn(console,"warn").mockImplementation(()=>{});
+ try {
+  logAuthIssue("permissions.load",Object.assign(authIssue("AUTH_TIMEOUT"),{phase:"api_headers",elapsedMs:120000,timeoutMs:120000,attempt:2,url:"https://private.test",access_token:"secret",cause:{message:"private"}}));
+  expect(spy).toHaveBeenLastCalledWith("[auth]",{operation:"permissions.load",code:"AUTH_TIMEOUT",kind:"network_error",status:null,phase:"api_headers",elapsedMs:120000,timeoutMs:120000,attempt:2});
+  logAuthIssue("permissions.load",Object.assign(authIssue("AUTH_TIMEOUT"),{phase:"secret",elapsedMs:"token",timeoutMs:-1,attempt:Infinity}));
+  expect(spy).toHaveBeenLastCalledWith("[auth]",{operation:"permissions.load",code:"AUTH_TIMEOUT",kind:"network_error",status:null});
+ } finally {spy.mockRestore();}
+});

@@ -1,5 +1,6 @@
 import { createSupabaseUserClient, supabaseAdminClient } from '../../lib/supabaseClients.js';
 import { AppError } from '../../middleware/errorHandler.js';
+import { readAccessContext } from './accessDeadline.js';
 
 export function rpcError(error) {
   if (['PGRST301', 'PGRST303'].includes(error?.code)) return new AppError('SESSION_INVALID', 'A sessão expirou. Inicie sessão novamente.', {status:401});
@@ -15,7 +16,8 @@ const requestClient = Symbol('platformUserClient');
 export async function userRpc(req, name, args = {}) {
   const client = req[requestClient] || (req[requestClient] = createSupabaseUserClient(req.accessToken));
   if (!client) throw new AppError('SERVICE_UNAVAILABLE','Serviço de permissões indisponível.',{status:503});
-  const { data, error } = await client.rpc(name,args);
+  const query = client.rpc(name,args);
+  const { data, error } = await (name === 'platform_access_context' ? readAccessContext(req, query) : query);
   if(error) throw rpcError(error);
   return data;
 }
