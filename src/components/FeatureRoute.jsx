@@ -7,7 +7,7 @@ import { selectAccess } from "../services/platformService";
 import { classifyAuthError } from "../utils/authErrors";
 
 export default function FeatureRoute({ page, permission, ceo = false, children }) {
-  const { context, loading, error, status, refresh, can, hasPage } = usePermissions();
+  const { context, loading, loadingMessage, error, status, refresh, can, hasPage } = usePermissions();
   const [switching, setSwitching] = useState(false);
   const [selectionError, setSelectionError] = useState("");
   async function chooseOrganization(event) {
@@ -17,7 +17,7 @@ export default function FeatureRoute({ page, permission, ceo = false, children }
     try { await selectAccess(id, null); window.location.reload(); }
     catch (failure) { setSelectionError(classifyAuthError(failure).message); setSwitching(false); }
   }
-  if (loading) return <AppLoading message="A verificar permissões…" />;
+  if (loading) return <AppLoading message={loadingMessage || "A verificar permissões…"} />;
   if (error) return <main className="pp-access-state" role="alert">
     <span className="pp-kicker">Acesso</span>
     <h1>{status === "permission_error" ? "Acesso à organização não autorizado" : "Não foi possível verificar o acesso"}</h1>

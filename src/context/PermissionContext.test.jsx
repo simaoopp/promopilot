@@ -51,3 +51,28 @@ test("multiple organizations are retained exactly as authorized by the server",a
  await render();expect(state.context.organizations).toEqual(context().organizations);
  expect(auth.updateAccessContext).toHaveBeenCalledWith("a",context());
 });
+test("focus and polling reuse a slow permission request instead of cancelling it",async()=>{
+ let finish;loadAccess.mockReturnValue(new Promise(resolve=>{finish=resolve;}));await render();
+ const signal=loadAccess.mock.calls[0][0];
+ await act(async()=>{jest.advanceTimersByTime(35000);window.dispatchEvent(new Event("focus"));document.dispatchEvent(new Event("visibilitychange"));});
+ expect(signal.aborted).toBe(false);expect(loadAccess).toHaveBeenCalledTimes(1);expect(state.loading).toBe(true);
+ await act(async()=>finish(context()));expect(state.context.organizationId).toBe("org-a");
+});
+test("manual retry shares the active request and explains a prolonged wait",async()=>{
+ let finish;loadAccess.mockReturnValue(new Promise(resolve=>{finish=resolve;}));await render();
+ const pending=state.refresh();expect(state.refresh()).toBe(pending);expect(loadAccess).toHaveBeenCalledTimes(1);
+ await act(async()=>jest.advanceTimersByTime(8000));expect(state.loading).toBe(true);expect(state.error).toBe("");
+ expect(state.loadingMessage).toContain("mais do que o habitual");expect(state.can("products.read")).toBe(false);
+ await act(async()=>{finish(context());await pending;});expect(state.loading).toBe(false);expect(state.loadingMessage).toBe("A verificar permissões…");
+});
+test("logging out cancels the pending permission request and discards its late result",async()=>{
+ let finish;loadAccess.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));await render();const signal=loadAccess.mock.calls[0][0];
+ auth={...auth,user:null,authStatus:"unauthenticated"};await render();expect(signal.aborted).toBe(true);
+ await act(async()=>finish(context()));expect(state.context).toBe(null);expect(state.loading).toBe(false);
+ expect(setPermissionSnapshot).toHaveBeenLastCalledWith(null);expect(auth.updateAccessContext).not.toHaveBeenCalled();
+});
+test("focus and visibility events within the same second share one completed automatic check",async()=>{
+ await render();await act(async()=>{jest.advanceTimersByTime(2000);window.dispatchEvent(new Event("focus"));});
+ expect(loadAccess).toHaveBeenCalledTimes(2);
+ await act(async()=>document.dispatchEvent(new Event("visibilitychange")));expect(loadAccess).toHaveBeenCalledTimes(2);
+});

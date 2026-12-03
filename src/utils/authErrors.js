@@ -35,17 +35,22 @@ export function classifyAuthError(error) {
 }
 export function logAuthIssue(operation, error) {
   const issue = classifyAuthError(error);
-  console.warn("[auth]", { operation, code: issue.code, kind: issue.kind, status: Number.isInteger(issue.status) ? issue.status : null });
+  const diagnostic = {};
+  if (["session", "session_refresh", "api_headers", "api_body", "retry_delay"].includes(issue.phase)) diagnostic.phase = issue.phase;
+  for (const key of ["elapsedMs", "timeoutMs", "attempt"]) {
+    if (Number.isSafeInteger(issue[key]) && issue[key] >= 0 && issue[key] <= 300000) diagnostic[key] = issue[key];
+  }
+  console.warn("[auth]", { operation, code: issue.code, kind: issue.kind, status: Number.isInteger(issue.status) ? issue.status : null, ...diagnostic });
 }
 export function withAuthDeadline(promise, ms = 15000, signal) {
   return new Promise((resolve, reject) => {
-    let timer;
+    let timer, settled = false;
     const abort = () => finish(reject, Object.assign(new Error("Pedido cancelado."), { name: "AbortError" }));
-    const finish = (done, value) => { clearTimeout(timer); signal?.removeEventListener("abort", abort); done(value); };
+    const finish = (done, value) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", abort); done(value); };
     // Promise handlers stay attached after a timeout, preventing unhandled
     // rejections. The SDK remains the sole owner of refresh rotation/locks.
     Promise.resolve(promise).then(value => finish(resolve, value), error => finish(reject, error));
-    timer = setTimeout(() => finish(reject, authIssue("AUTH_TIMEOUT")), ms);
+    timer = setTimeout(() => finish(reject, Object.assign(authIssue("AUTH_TIMEOUT"), { timeoutMs: ms })), ms);
     if (signal?.aborted) abort();
     else signal?.addEventListener("abort", abort, { once: true });
   });
